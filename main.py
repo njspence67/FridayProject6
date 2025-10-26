@@ -54,58 +54,80 @@ def load_data(db_file, table_name):
     except Exception as e:
         print(f"An error occurred loading data from '{db_file}': {e}")
         return None
+#do not delete above
+# ... (Keep all imports and the load_api_key and load_data functions above this line) ...
 
-# --- NEW FUNCTION (Tip A-b) ---
-def get_sentiment(client, text):
+# Remove the old get_sentiment function
+# Keep the new get_sentiment function if you want to run it again, but for now, we'll focus on the extraction.
+
+# --- NEW FUNCTION FOR ASPECT EXTRACTION (Tip B-a) ---
+def extract_aspects(client, text):
     """
-    Analyzes the sentiment of a single text review using OpenAI API.
+    Extracts specific aspects and their sentiments from a single text review 
+    using the OpenAI API, formatted as a JSON list.
     
-    Returns: 'Positive', 'Negative', or 'Neutral'
+    Returns: A list of dictionaries (or an empty list if extraction fails).
     """
-    system_prompt = """
-    You are a sentiment analysis expert. Analyze the following customer review 
-    for the Apple Vision Pro. Classify the sentiment as 'Positive', 'Negative', 
-    or 'Neutral'. Respond with ONLY one of these three words.
+    system_prompt = f"""
+    You are an expert feature extraction AI. Your task is to analyze the customer review below 
+    for the Apple Vision Pro. Identify specific product aspects (e.g., 'comfort', 'price', 
+    'screen resolution', 'apps') mentioned and determine the customer's sentiment 
+    towards that specific aspect.
+    
+    Format your output STRICTLY as a JSON list of objects. Each object must have 
+    two keys: 'aspect' (the feature) and 'aspect_sentiment' ('Positive', 'Negative', or 'Neutral').
+    
+    Example Output:
+    [
+        {{"aspect": "price", "aspect_sentiment": "Negative"}},
+        {{"aspect": "spatial computing", "aspect_sentiment": "Positive"}}
+    ]
+    
+    If no relevant aspects are mentioned, return an empty JSON list: [].
     """
     
     try:
         response = client.chat.completions.create(
-            model="gpt-3.5-turbo",  # Using a fast and cost-effective model
+            model="gpt-3.5-turbo-1106", # Using a model with better JSON mode support
+            response_format={"type": "json_object"},
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": text}
             ],
-            temperature=0,      # Set to 0 for deterministic, classificaton tasks
-            max_tokens=10       # We only need one word
+            temperature=0,
         )
         
-        sentiment = response.choices[0].message.content.strip().replace("'", "")
+        # The API is requested to return a JSON object, but we need to parse its content
+        json_content = response.choices[0].message.content.strip()
         
-        # Basic validation to ensure we get one of the three expected words
-        if sentiment in ['Positive', 'Negative', 'Neutral']:
-            return sentiment
+        # The prompt asks for a JSON list, so we'll try to parse it
+        import json
+        
+        # Check if the content is wrapped in a top-level object (a common API behavior)
+        if json_content.startswith('{') and 'results' in json_content:
+            data = json.loads(json_content)
+            return data.get('results', [])
         else:
-            print(f"Warning: Received unexpected response from API: '{sentiment}'. Defaulting to 'Neutral'.")
-            return 'Neutral'
+            # Assume the content is the direct JSON list
+            return json.loads(json_content)
             
     except Exception as e:
-        print(f"Error during API call for review: {e}")
-        return 'Error'  # Return 'Error' to track failed analyses
+        print(f"Error during aspect extraction API call for review: {e}")
+        return [] # Return empty list on failure
 
-# --- Main execution ---
+# --- Main execution (Updated to include Aspect Extraction) ---
 if __name__ == "__main__":
     
     # 1. Load API Key
     api_key = load_api_key()
     
-    # Check if API key loaded before proceeding
     if not api_key:
-        exit() # Stop the script if the key is missing
+        exit() 
 
     # --- !!! IMPORTANT - CHECK THESE VALUES !!! ---
     db_name = "feedback.db"
-    table_name = "reviews"      # <-- Change this if your table is named differently
-    review_column = "review_text" # <-- Change this to your review column name
+    table_name = "reviews"      
+    review_column = "review_text" 
     # ---
 
     # 2. Load Data
@@ -117,40 +139,57 @@ if __name__ == "__main__":
         
     print(f"\nSuccessfully loaded {len(df)} reviews from '{table_name}'.")
 
-    # --- Step 2: Perform Sentiment Analysis (Tip A-c) ---
-    print("\nStarting sentiment analysis (this may take a few minutes)...")
-    
     # Initialize the OpenAI client
     client = OpenAI(api_key=api_key)
     
-    sentiments = []
+    # --- Aspect Extraction (Tip B-b) ---
+    print("\nStarting aspect extraction (this may take a few minutes)...")
+    
+    # Initialize a list to hold all extracted aspects from all reviews
+    all_extracted_aspects = []
     total_reviews = len(df)
     
-    # Apply function to each review individually using a for loop
+    # Loop through each review and apply the extraction function
     for index, row in df.iterrows():
         review_text = row[review_column]
         
-        # Print progress
-        print(f"Processing review {index + 1}/{total_reviews}...")
+        print(f"Extracting aspects for review {index + 1}/{total_reviews}...")
         
-        # Get sentiment
-        sentiment = get_sentiment(client, review_text)
-        sentiments.append(sentiment)
+        # Get the list of aspects for this single review
+        aspects_list = extract_aspects(client, review_text)
+        
+        # Extend the master list with the results from this review
+        all_extracted_aspects.extend(aspects_list)
         
         # Add a small delay to avoid hitting API rate limits
-        # You can make this smaller (e.g., 0.2) or remove if you have a paid plan
         time.sleep(0.5) 
         
-    # Add the sentiments as a new column to the DataFrame
-    df['sentiment'] = sentiments
+    print("\n--- Aspect Extraction Complete ---")
     
-    print("\n--- Sentiment Analysis Complete ---")
+    # ... after the for loop finishes ...
+    print("\n--- Raw Extracted Data Sample (First 5 Items) ---")
+    print(all_extracted_aspects[:5]) # This will show you the exact format of the dictionaries
+
+    # --- Step 3.5: Clean and Process Extracted Aspects (Tips B-c & B-d) ---
+    # Create a new DataFrame from the list of all extracted aspects
+    aspects_df = pd.DataFrame(all_extracted_aspects)
+
+    if aspects_df.empty:
+        print("Warning: No aspects were extracted. Check your API key and prompts.")
+        exit()
+
+    # Tip B-c: Basic cleaning (lower case and strip whitespace)
+    aspects_df['aspect'] = aspects_df['aspect'].str.lower().str.strip()
     
-    # Show the first 5 rows with the new 'sentiment' column
-    print("--- Reviews with Sentiment (First 5) ---")
-    pd.set_option('display.max_colwidth', 50) # Shorten text display for a cleaner table
-    print(df[[review_column, 'sentiment']].head())
+    # Tip B-d: Aspects are already tagged with sentiment due to the extraction process
     
-    # Show the overall distribution of sentiments
-    print("\n--- Sentiment Distribution ---")
-    print(df['sentiment'].value_counts())
+    # Display the result
+    print(f"Total individual aspects extracted: {len(aspects_df)}")
+    print("\n--- Extracted Aspects with Sentiment (First 10) ---")
+    print(aspects_df.head(10))
+    
+    # Save the results to a CSV so we don't need to re-run the API calls
+    df.to_csv("sentiment_results.csv", index=False)
+    aspects_df.to_csv("aspects_results.csv", index=False)
+    
+    print("\nResults saved to sentiment_results.csv and aspects_results.csv.")
