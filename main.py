@@ -23,6 +23,7 @@ import os
 import time
 from dotenv import load_dotenv
 from openai import OpenAI
+import json
 
 def load_api_key():
     """
@@ -61,10 +62,13 @@ def load_data(db_file, table_name):
 # Keep the new get_sentiment function if you want to run it again, but for now, we'll focus on the extraction.
 
 # --- NEW FUNCTION FOR ASPECT EXTRACTION (Tip B-a) ---
+import json
+# ... (other imports) ...
+
 def extract_aspects(client, text):
     """
     Extracts specific aspects and their sentiments from a single text review 
-    using the OpenAI API, formatted as a JSON list.
+    using the OpenAI API, formatted as a JSON object containing a list.
     
     Returns: A list of dictionaries (or an empty list if extraction fails).
     """
@@ -74,21 +78,23 @@ def extract_aspects(client, text):
     'screen resolution', 'apps') mentioned and determine the customer's sentiment 
     towards that specific aspect.
     
-    Format your output STRICTLY as a JSON list of objects. Each object must have 
+    Format your output STRICTLY as a JSON object with a single key 'aspects'. The value 
+    of 'aspects' must be a JSON list of objects. Each object in that list must have 
     two keys: 'aspect' (the feature) and 'aspect_sentiment' ('Positive', 'Negative', or 'Neutral').
     
     Example Output:
-    [
+    {{"aspects": [
         {{"aspect": "price", "aspect_sentiment": "Negative"}},
         {{"aspect": "spatial computing", "aspect_sentiment": "Positive"}}
-    ]
+    ]}}
     
-    If no relevant aspects are mentioned, return an empty JSON list: [].
+    If no relevant aspects are mentioned, return: {{"aspects": []}}
     """
     
     try:
         response = client.chat.completions.create(
-            model="gpt-3.5-turbo-1106", # Using a model with better JSON mode support
+            # Using gpt-3.5-turbo-1106 or gpt-4-turbo is critical for reliable JSON
+            model="gpt-3.5-turbo-1106", 
             response_format={"type": "json_object"},
             messages=[
                 {"role": "system", "content": system_prompt},
@@ -97,22 +103,15 @@ def extract_aspects(client, text):
             temperature=0,
         )
         
-        # The API is requested to return a JSON object, but we need to parse its content
         json_content = response.choices[0].message.content.strip()
+        data = json.loads(json_content)
         
-        # The prompt asks for a JSON list, so we'll try to parse it
-        import json
-        
-        # Check if the content is wrapped in a top-level object (a common API behavior)
-        if json_content.startswith('{') and 'results' in json_content:
-            data = json.loads(json_content)
-            return data.get('results', [])
-        else:
-            # Assume the content is the direct JSON list
-            return json.loads(json_content)
+        # We expect the list of aspects to be under the 'aspects' key
+        return data.get('aspects', []) 
             
     except Exception as e:
-        print(f"Error during aspect extraction API call for review: {e}")
+        # print(f"Error during aspect extraction API call for review: {e}")
+        # print(f"Failed JSON Content: {json_content}") # Uncomment this line for heavy debugging
         return [] # Return empty list on failure
 
 # --- Main execution (Updated to include Aspect Extraction) ---
@@ -168,7 +167,6 @@ if __name__ == "__main__":
     
     # ... after the for loop finishes ...
     print("\n--- Raw Extracted Data Sample (First 5 Items) ---")
-    print(all_extracted_aspects[:5]) # This will show you the exact format of the dictionaries
 
     # --- Step 3.5: Clean and Process Extracted Aspects (Tips B-c & B-d) ---
     # Create a new DataFrame from the list of all extracted aspects
@@ -177,6 +175,10 @@ if __name__ == "__main__":
     if aspects_df.empty:
         print("Warning: No aspects were extracted. Check your API key and prompts.")
         exit()
+
+    # ADD THIS TO CONFIRM KEYS ARE CORRECT
+    print(f"DataFrame Columns: {list(aspects_df.columns)}")
+    print(f"Total individual aspects extracted: {len(aspects_df)}")
 
     # Tip B-c: Basic cleaning (lower case and strip whitespace)
     aspects_df['aspect'] = aspects_df['aspect'].str.lower().str.strip()
@@ -189,6 +191,7 @@ if __name__ == "__main__":
     print(aspects_df.head(10))
     
     # Save the results to a CSV so we don't need to re-run the API calls
+
     df.to_csv("sentiment_results.csv", index=False)
     aspects_df.to_csv("aspects_results.csv", index=False)
     
